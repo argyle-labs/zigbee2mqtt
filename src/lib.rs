@@ -7,9 +7,13 @@
 #![allow(clippy::disallowed_types)]
 
 use plugin_toolkit::service::{
-    BoxFuture, Routes, Runtime, ServiceBackend, ServiceCapability, ServiceError, ServiceStatus,
-    WorkloadSpec,
+    BoxFuture, Mount, Routes, Runtime, ServiceBackend, ServiceCapability, ServiceError,
+    ServiceStatus, WorkloadSpec,
 };
+
+pub const ZIGBEE2MQTT_IMAGE: &str = "koenkk/zigbee2mqtt:2.11.0@sha256:f1f5195076d771727e9ff3db638de0f54d37969a66f317cd34624a7af5faf364";
+pub const PORT: u16 = 8080;
+pub const DATA_DIR: &str = "/app/data";
 
 /// zigbee2mqtt backend. Holds only the provider name; per-instance address/creds
 /// come from the instance id and `Routes` the generic `service.*` tools hand each op.
@@ -47,7 +51,7 @@ impl ServiceBackend for Zigbee2mqttBackend {
     }
 
     fn default_port(&self) -> u16 {
-        8080
+        PORT
     }
 
     /// In-workload paths holding config/data. This is ALL zigbee2mqtt declares for
@@ -55,19 +59,30 @@ impl ServiceBackend for Zigbee2mqttBackend {
     /// Proxmox guests when available) snapshots these. No backup/restore code
     /// here; those are inherited from ServiceBackend's defaults.
     fn data_paths(&self) -> Vec<String> {
-        vec!["/config".to_string()]
+        vec![DATA_DIR.to_string()]
     }
 
     fn workload_spec<'a>(
         &'a self,
-        _runtime: Runtime,
-        _instance: &'a str,
-        _routes: &'a Routes,
+        runtime: Runtime,
+        instance: &'a str,
+        routes: &'a Routes,
     ) -> BoxFuture<'a, Result<WorkloadSpec, ServiceError>> {
-        // TODO: describe the zigbee2mqtt workload (image/template, ports, mounts,
-        // env) for the chosen runtime. The deploy target turns this into a
-        // compose service / LXC config / VM. See deploy-target::WorkloadSpec.
-        Box::pin(async move { Err(ServiceError::unimplemented("zigbee2mqtt.workload_spec")) })
+        Box::pin(async move {
+            match runtime {
+                Runtime::Docker | Runtime::Podman => Ok(WorkloadSpec {
+                    name: instance.to_string(),
+                    image: Some(ZIGBEE2MQTT_IMAGE.to_string()),
+                    env: Vec::new(),
+                    mounts: vec![Mount::volume(format!("{instance}-data"), DATA_DIR)],
+                    ports: vec![format!("{}:{PORT}", routes.publish_port(PORT))],
+                    loopback_publish: false,
+                }),
+                Runtime::Lxc | Runtime::Vm => Err(ServiceError::unimplemented(
+                    "zigbee2mqtt.workload_spec (lxc/vm)",
+                )),
+            }
+        })
     }
 
     fn configure<'a>(
@@ -98,5 +113,38 @@ mod tests {
     fn declares_provider() {
         let b = Zigbee2mqttBackend::new("zigbee2mqtt");
         assert_eq!(b.provider(), "zigbee2mqtt");
+    }
+
+    #[tokio::test]
+    async fn workload_spec_pins_image_ports_and_mounts() {
+        let b = Zigbee2mqttBackend::new("zigbee2mqtt");
+        let spec = b
+            .workload_spec(Runtime::Docker, "zigbee2mqtt", &Routes::new())
+            .await
+            .unwrap();
+        assert_eq!(spec.name, "zigbee2mqtt");
+        assert_eq!(spec.image.as_deref(), Some(ZIGBEE2MQTT_IMAGE));
+        assert!(ZIGBEE2MQTT_IMAGE.contains("@sha256:"));
+        assert_eq!(spec.ports, vec!["8080:8080"]);
+        let targets: Vec<&str> = spec.mounts.iter().map(|m| m.target.as_str()).collect();
+        assert_eq!(targets, vec!["/app/data"]);
+        for m in &spec.mounts {
+            assert_eq!(format!("{:?}", m.kind), "Volume", "{m:?}");
+            assert_eq!(m.validation_error(), None);
+        }
+        let sources: Vec<&str> = spec.mounts.iter().map(|m| m.source.as_str()).collect();
+        assert_eq!(sources, vec!["zigbee2mqtt-data"]);
+        assert_eq!(b.data_paths(), vec!["/app/data"]);
+    }
+
+    #[tokio::test]
+    async fn workload_spec_lxc_and_vm_are_not_yet_implemented() {
+        let b = Zigbee2mqttBackend::new("zigbee2mqtt");
+        for runtime in [Runtime::Lxc, Runtime::Vm] {
+            assert!(b
+                .workload_spec(runtime, "zigbee2mqtt", &Routes::new())
+                .await
+                .is_err());
+        }
     }
 }
