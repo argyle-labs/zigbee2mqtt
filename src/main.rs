@@ -13,5 +13,5 @@ fn main() -> plugin_toolkit::anyhow::Result<()> {
     Plugin::named("zigbee2mqtt")
         .version(env!("CARGO_PKG_VERSION"))
         .service(Zigbee2mqttBackend::new("zigbee2mqtt"))
-        .serve(&plugin_toolkit::tool_registry::INVENTORY_DISPATCHER)
+        .serve()
 }
