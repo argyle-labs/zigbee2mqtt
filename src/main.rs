@@ -11,7 +11,6 @@ use zigbee2mqtt::Zigbee2mqttBackend;
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
     Plugin::named("zigbee2mqtt")
-        .version(env!("CARGO_PKG_VERSION"))
         .service(Zigbee2mqttBackend::new("zigbee2mqtt"))
         .serve()
 }
